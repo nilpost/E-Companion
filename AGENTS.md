@@ -77,7 +77,7 @@ nixpacks.toml         ← Railway build config (kept — Railway remains a fallb
 | Setting | Value |
 |---------|-------|
 | Provider | Supabase |
-| Project ref | `ynegbxsokzonsjrandyi` |
+| Project ref | `<project-ref>` |
 | Region | AWS ap-northeast-1 |
 | Schema file | `shared/schema.ts` |
 | Migration style | Push-based (`npx drizzle-kit push`) — no migration files |

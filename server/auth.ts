@@ -1,11 +1,12 @@
 import passport from "passport";
 import { Strategy as LocalStrategy } from "passport-local";
-import { Express } from "express";
+import { Express, RequestHandler } from "express";
 import session from "express-session";
 import { scrypt, randomBytes, timingSafeEqual } from "crypto";
 import { promisify } from "util";
 import { storage } from "./storage";
 import { User as SelectUser, insertUserSchema } from "@shared/schema";
+import { toOwnUser } from "@shared/public-user";
 import { z } from "zod";
 
 declare global {
@@ -29,7 +30,9 @@ async function comparePasswords(supplied: string, stored: string) {
   return timingSafeEqual(hashedBuf, suppliedBuf);
 }
 
-export function setupAuth(app: Express) {
+// Returns the session middleware so the WebSocket upgrade, which bypasses
+// Express, can identify the user from the same session cookie.
+export function setupAuth(app: Express): RequestHandler {
   const sessionSecret = process.env.SESSION_SECRET;
   if (!sessionSecret) {
     throw new Error(
@@ -42,10 +45,19 @@ export function setupAuth(app: Express) {
     resave: false,
     saveUninitialized: false,
     store: storage.sessionStore,
+    cookie: {
+      httpOnly: true,
+      // Not sent on cross-site requests, including cross-site WebSockets.
+      sameSite: "lax",
+      // Secure whenever the request arrived over HTTPS, still usable over
+      // plain HTTP on a private network.
+      secure: "auto",
+    },
   };
 
   app.set("trust proxy", 1);
-  app.use(session(sessionSettings));
+  const sessionMiddleware = session(sessionSettings);
+  app.use(sessionMiddleware);
   app.use(passport.initialize());
   app.use(passport.session());
 
@@ -98,7 +110,7 @@ export function setupAuth(app: Express) {
 
       req.login(user, (err) => {
         if (err) return next(err);
-        res.status(201).json(user);
+        res.status(201).json(toOwnUser(user));
       });
     } catch (error) {
       if (error instanceof z.ZodError) {
@@ -119,7 +131,7 @@ export function setupAuth(app: Express) {
   });
 
   app.post("/api/login", passport.authenticate("local"), (req, res) => {
-    res.status(200).json(req.user);
+    res.status(200).json(toOwnUser(req.user!));
   });
 
   app.post("/api/logout", (req, res, next) => {
@@ -131,6 +143,8 @@ export function setupAuth(app: Express) {
 
   app.get("/api/user", (req, res) => {
     if (!req.isAuthenticated()) return res.sendStatus(401);
-    res.json(req.user);
+    res.json(toOwnUser(req.user!));
   });
+
+  return sessionMiddleware;
 }

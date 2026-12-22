@@ -1,5 +1,6 @@
 import { users, pets, posts, comments, likes, appointments, healthRecords, activities, badges, userBadges, chatRooms, chatMessages, chatParticipants, providers, reminders } from "@shared/schema";
 import { type User, type InsertUser, type Pet, type InsertPet, type Post, type InsertPost, type Comment, type InsertComment, type Appointment, type InsertAppointment, type HealthRecord, type InsertHealthRecord, type Activity, type InsertActivity, type Badge, type UserBadge, type ChatRoom, type ChatMessage, type InsertChatMessage, type ChatParticipant, type Provider, type InsertProvider, type Reminder, type InsertReminder } from "@shared/schema";
+import { publicPetColumns, publicUserColumns, type PublicPet, type PublicUser } from "@shared/public-user";
 import { db } from "./db";
 import { eq, desc, and, or, sql } from "drizzle-orm";
 import session from "express-session";
@@ -13,7 +14,7 @@ export interface IStorage {
   getUser(id: number): Promise<User | undefined>;
   getUserByUsername(username: string): Promise<User | undefined>;
   getUserByEmail(email: string): Promise<User | undefined>;
-  createUser(user: InsertUser): Promise<User>;
+  createUser(user: InsertUser & { verified?: boolean }): Promise<User>;
   updateUser(id: number, updates: Partial<User>): Promise<User | undefined>;
 
   // Pets
@@ -23,30 +24,30 @@ export interface IStorage {
   updatePet(id: number, updates: Partial<Pet>): Promise<Pet | undefined>;
 
   // Posts
-  getPosts(limit?: number, offset?: number): Promise<(Post & { user: User; pet?: Pet; commentCount: number; likesCount: number; isLiked?: boolean })[]>;
-  getPost(id: number, userId?: number): Promise<(Post & { user: User; pet?: Pet; comments: (Comment & { user: User })[]; likesCount: number; isLiked?: boolean }) | undefined>;
+  getPosts(limit?: number, offset?: number): Promise<(Post & { user: PublicUser; pet?: PublicPet; commentCount: number; likesCount: number; isLiked?: boolean })[]>;
+  getPost(id: number, userId?: number): Promise<(Post & { user: PublicUser; pet?: PublicPet; comments: (Comment & { user: PublicUser })[]; likesCount: number; isLiked?: boolean }) | undefined>;
   createPost(post: InsertPost): Promise<Post>;
   deletePost(id: number): Promise<boolean>;
 
   // Comments
   createComment(comment: InsertComment): Promise<Comment>;
-  getCommentsByPost(postId: number): Promise<(Comment & { user: User })[]>;
+  getCommentsByPost(postId: number): Promise<(Comment & { user: PublicUser })[]>;
 
   // Likes
   toggleLike(userId: number, postId: number): Promise<boolean>;
 
   // Appointments
-  getAppointmentsByOwner(ownerId: number): Promise<(Appointment & { provider: User; pet: Pet })[]>;
-  getAppointmentsByProvider(providerId: number): Promise<(Appointment & { owner: User; pet: Pet })[]>;
+  getAppointmentsByOwner(ownerId: number): Promise<(Appointment & { provider: PublicUser; pet: Pet })[]>;
+  getAppointmentsByProvider(providerId: number): Promise<(Appointment & { owner: PublicUser; pet: Pet })[]>;
   createAppointment(appointment: InsertAppointment): Promise<Appointment>;
   updateAppointment(id: number, updates: Partial<Appointment>): Promise<Appointment | undefined>;
 
   // Health Records
-  getHealthRecordsByPet(petId: number): Promise<(HealthRecord & { veterinarian?: User })[]>;
+  getHealthRecordsByPet(petId: number): Promise<(HealthRecord & { veterinarian?: PublicUser })[]>;
   createHealthRecord(record: InsertHealthRecord): Promise<HealthRecord>;
 
   // Activities
-  getActivitiesByPet(petId: number): Promise<(Activity & { user: User })[]>;
+  getActivitiesByPet(petId: number): Promise<(Activity & { user: PublicUser })[]>;
   createActivity(activity: InsertActivity): Promise<Activity>;
   getRecentActivities(userId: number): Promise<(Activity & { pet: Pet })[]>;
 
@@ -58,12 +59,13 @@ export interface IStorage {
   // Chat
   getChatRooms(): Promise<ChatRoom[]>;
   getChatRoom(id: number): Promise<ChatRoom | undefined>;
-  getChatMessages(roomId: number, limit?: number): Promise<(ChatMessage & { sender: User })[]>;
+  getChatMessages(roomId: number, limit?: number): Promise<(ChatMessage & { sender: PublicUser })[]>;
   createChatMessage(message: InsertChatMessage): Promise<ChatMessage>;
   joinChatRoom(userId: number, roomId: number): Promise<ChatParticipant>;
+  canAccessChatRoom(userId: number, roomId: number): Promise<boolean>;
 
   // Providers
-  getProviders(serviceType?: string): Promise<(Provider & { user: User })[]>;
+  getProviders(serviceType?: string): Promise<(Provider & { user: PublicUser })[]>;
   getProvider(userId: number): Promise<Provider | undefined>;
   createProvider(provider: InsertProvider): Promise<Provider>;
 
@@ -112,7 +114,7 @@ export class DatabaseStorage implements IStorage {
     return user || undefined;
   }
 
-  async createUser(insertUser: InsertUser): Promise<User> {
+  async createUser(insertUser: InsertUser & { verified?: boolean }): Promise<User> {
     const [user] = await db.insert(users).values(insertUser).returning();
     return user;
   }
@@ -143,12 +145,12 @@ export class DatabaseStorage implements IStorage {
   }
 
   // Posts
-  async getPosts(limit = 20, offset = 0): Promise<(Post & { user: User; pet?: Pet; commentCount: number; likesCount: number })[]> {
+  async getPosts(limit = 20, offset = 0): Promise<(Post & { user: PublicUser; pet?: PublicPet; commentCount: number; likesCount: number })[]> {
     const result = await db
       .select({
         post: posts,
-        user: users,
-        pet: pets,
+        user: publicUserColumns,
+        pet: publicPetColumns,
         commentCount: sql<number>`COALESCE(comment_counts.count, 0)`,
         likesCount: sql<number>`COALESCE(like_counts.count, 0)`
       })
@@ -176,12 +178,12 @@ export class DatabaseStorage implements IStorage {
     }));
   }
 
-  async getPost(id: number, userId?: number): Promise<(Post & { user: User; pet?: Pet; comments: (Comment & { user: User })[]; likesCount: number; isLiked?: boolean }) | undefined> {
+  async getPost(id: number, userId?: number): Promise<(Post & { user: PublicUser; pet?: PublicPet; comments: (Comment & { user: PublicUser })[]; likesCount: number; isLiked?: boolean }) | undefined> {
     const [post] = await db
       .select({
         post: posts,
-        user: users,
-        pet: pets,
+        user: publicUserColumns,
+        pet: publicPetColumns,
         likesCount: sql<number>`COALESCE(like_counts.count, 0)`,
         isLiked: userId ? sql<boolean>`CASE WHEN user_likes.user_id IS NOT NULL THEN true ELSE false END` : sql<boolean>`false`
       })
@@ -228,11 +230,11 @@ export class DatabaseStorage implements IStorage {
     return comment;
   }
 
-  async getCommentsByPost(postId: number): Promise<(Comment & { user: User })[]> {
+  async getCommentsByPost(postId: number): Promise<(Comment & { user: PublicUser })[]> {
     const result = await db
       .select({
         comment: comments,
-        user: users
+        user: publicUserColumns
       })
       .from(comments)
       .leftJoin(users, eq(comments.userId, users.id))
@@ -262,11 +264,11 @@ export class DatabaseStorage implements IStorage {
   }
 
   // Appointments
-  async getAppointmentsByOwner(ownerId: number): Promise<(Appointment & { provider: User; pet: Pet })[]> {
+  async getAppointmentsByOwner(ownerId: number): Promise<(Appointment & { provider: PublicUser; pet: Pet })[]> {
     const result = await db
       .select({
         appointment: appointments,
-        provider: users,
+        provider: publicUserColumns,
         pet: pets
       })
       .from(appointments)
@@ -282,11 +284,11 @@ export class DatabaseStorage implements IStorage {
     }));
   }
 
-  async getAppointmentsByProvider(providerId: number): Promise<(Appointment & { owner: User; pet: Pet })[]> {
+  async getAppointmentsByProvider(providerId: number): Promise<(Appointment & { owner: PublicUser; pet: Pet })[]> {
     const result = await db
       .select({
         appointment: appointments,
-        owner: users,
+        owner: publicUserColumns,
         pet: pets
       })
       .from(appointments)
@@ -313,11 +315,11 @@ export class DatabaseStorage implements IStorage {
   }
 
   // Health Records
-  async getHealthRecordsByPet(petId: number): Promise<(HealthRecord & { veterinarian?: User })[]> {
+  async getHealthRecordsByPet(petId: number): Promise<(HealthRecord & { veterinarian?: PublicUser })[]> {
     const result = await db
       .select({
         healthRecord: healthRecords,
-        veterinarian: users
+        veterinarian: publicUserColumns
       })
       .from(healthRecords)
       .leftJoin(users, eq(healthRecords.veterinarianId, users.id))
@@ -336,11 +338,11 @@ export class DatabaseStorage implements IStorage {
   }
 
   // Activities
-  async getActivitiesByPet(petId: number): Promise<(Activity & { user: User })[]> {
+  async getActivitiesByPet(petId: number): Promise<(Activity & { user: PublicUser })[]> {
     const result = await db
       .select({
         activity: activities,
-        user: users
+        user: publicUserColumns
       })
       .from(activities)
       .leftJoin(users, eq(activities.userId, users.id))
@@ -417,11 +419,11 @@ export class DatabaseStorage implements IStorage {
     return room || undefined;
   }
 
-  async getChatMessages(roomId: number, limit = 50): Promise<(ChatMessage & { sender: User })[]> {
+  async getChatMessages(roomId: number, limit = 50): Promise<(ChatMessage & { sender: PublicUser })[]> {
     const result = await db
       .select({
         message: chatMessages,
-        sender: users
+        sender: publicUserColumns
       })
       .from(chatMessages)
       .leftJoin(users, eq(chatMessages.senderId, users.id))
@@ -454,12 +456,25 @@ export class DatabaseStorage implements IStorage {
     return participant;
   }
 
+  // Public rooms are open to every logged-in user, private ones to participants.
+  async canAccessChatRoom(userId: number, roomId: number): Promise<boolean> {
+    const room = await this.getChatRoom(roomId);
+    if (!room) return false;
+    if (room.isPrivate === false) return true;
+
+    const [participant] = await db
+      .select({ id: chatParticipants.id })
+      .from(chatParticipants)
+      .where(and(eq(chatParticipants.userId, userId), eq(chatParticipants.roomId, roomId)));
+    return participant !== undefined;
+  }
+
   // Providers
-  async getProviders(serviceType?: string): Promise<(Provider & { user: User })[]> {
+  async getProviders(serviceType?: string): Promise<(Provider & { user: PublicUser })[]> {
     const result = await db
       .select({
         provider: providers,
-        user: users
+        user: publicUserColumns
       })
       .from(providers)
       .leftJoin(users, eq(providers.userId, users.id))

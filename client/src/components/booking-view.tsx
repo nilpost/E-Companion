@@ -2,15 +2,16 @@ import { useQuery } from "@tanstack/react-query";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Footprints, Stethoscope, Scissors, GraduationCap, Star } from "lucide-react";
-import { Appointment, User, Pet, Provider } from "@shared/schema";
+import { Appointment, Pet, Provider } from "@shared/schema";
+import type { PublicUser } from "@shared/public-user";
 
 type AppointmentWithDetails = Appointment & {
-  provider: User;
+  provider: PublicUser;
   pet: Pet;
 };
 
 type ProviderWithUser = Provider & {
-  user: User;
+  user: PublicUser;
 };
 
 export default function BookingView() {

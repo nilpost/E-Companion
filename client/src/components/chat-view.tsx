@@ -6,10 +6,11 @@ import { Input } from "@/components/ui/input";
 import { HelpCircle, MessageCircle, Plus, Mic, Send, Users } from "lucide-react";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useAuth } from "@/hooks/use-auth";
-import { ChatRoom, ChatMessage, User } from "@shared/schema";
+import { ChatRoom, ChatMessage } from "@shared/schema";
+import type { PublicUser } from "@shared/public-user";
 
 type MessageWithSender = ChatMessage & {
-  sender: User;
+  sender: PublicUser;
 };
 
 export default function ChatView() {

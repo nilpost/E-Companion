@@ -7,10 +7,11 @@ import { Textarea } from "@/components/ui/textarea";
 import { Heart, MessageCircle, Share, Bookmark, Camera, Video, MapPin } from "lucide-react";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
-import { Post, User, Pet, Comment } from "@shared/schema";
+import { Post, Pet, Comment } from "@shared/schema";
+import type { PublicUser } from "@shared/public-user";
 
 type PostWithDetails = Post & {
-  user: User;
+  user: PublicUser;
   pet?: Pet;
   commentCount: number;
   likesCount: number;

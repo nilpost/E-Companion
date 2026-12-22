@@ -3,7 +3,8 @@ import { createServer, type Server } from "http";
 import { setupAuth } from "./auth";
 import { storage } from "./storage";
 import { insertPetSchema, insertPostSchema, insertCommentSchema, insertAppointmentSchema, insertHealthRecordSchema, insertActivitySchema, insertChatMessageSchema, insertProviderSchema, insertReminderSchema, updateReminderSchema } from "@shared/schema";
-import { WebSocketServer, WebSocket } from "ws";
+import { toPublicUser } from "@shared/public-user";
+import { setupChatSocket } from "./chat-socket";
 
 // Express doesn't catch rejections from async handlers, so an uncaught DB
 // error crashes the whole process. Route every handler through here so it
@@ -18,7 +19,15 @@ function asyncHandler(
 
 export function registerRoutes(app: Express): Server {
   // sets up /api/register, /api/login, /api/logout, /api/user
-  setupAuth(app);
+  const sessionMiddleware = setupAuth(app);
+  const httpServer = createServer(app);
+  const broadcastToRoom = setupChatSocket(httpServer, sessionMiddleware);
+
+  // A post or appointment may only refer to a pet of the person creating it.
+  async function ownsPet(petId: number | null | undefined, userId: number) {
+    if (petId === null || petId === undefined) return true;
+    return (await storage.getPet(petId))?.ownerId === userId;
+  }
 
   // Liveness, plus an opt-in readiness probe. The 2026-08-13 outage was two
   // separate failures (suspended host, auto-paused database) that looked
@@ -89,6 +98,7 @@ export function registerRoutes(app: Express): Server {
 
     try {
       const postData = insertPostSchema.parse({ ...req.body, userId: req.user!.id });
+      if (!(await ownsPet(postData.petId, req.user!.id))) return res.sendStatus(403);
       const post = await storage.createPost(postData);
       res.status(201).json(post);
     } catch (error) {
@@ -156,6 +166,7 @@ export function registerRoutes(app: Express): Server {
 
     try {
       const appointmentData = insertAppointmentSchema.parse({ ...req.body, ownerId: req.user!.id });
+      if (!(await ownsPet(appointmentData.petId, req.user!.id))) return res.sendStatus(403);
       const appointment = await storage.createAppointment(appointmentData);
       res.status(201).json(appointment);
     } catch (error) {
@@ -262,25 +273,31 @@ export function registerRoutes(app: Express): Server {
   app.get("/api/chat/rooms/:roomId/messages", asyncHandler(async (req, res) => {
     if (!req.isAuthenticated()) return res.sendStatus(401);
 
-    const messages = await storage.getChatMessages(parseInt(req.params.roomId));
+    const roomId = parseInt(req.params.roomId);
+    if (!(await storage.canAccessChatRoom(req.user!.id, roomId))) return res.sendStatus(404);
+
+    const messages = await storage.getChatMessages(roomId);
     res.json(messages);
   }));
 
   app.post("/api/chat/rooms/:roomId/messages", asyncHandler(async (req, res) => {
     if (!req.isAuthenticated()) return res.sendStatus(401);
 
+    const roomId = parseInt(req.params.roomId);
+    if (!(await storage.canAccessChatRoom(req.user!.id, roomId))) return res.sendStatus(404);
+
     try {
       const messageData = insertChatMessageSchema.parse({
         ...req.body,
-        roomId: parseInt(req.params.roomId),
+        roomId,
         senderId: req.user!.id
       });
       const message = await storage.createChatMessage(messageData);
 
       // Broadcast to WebSocket clients
-      broadcastToRoom(parseInt(req.params.roomId), {
+      broadcastToRoom(roomId, {
         type: 'new_message',
-        message: { ...message, sender: req.user! }
+        message: { ...message, sender: toPublicUser(req.user!) }
       });
 
       res.status(201).json(message);
@@ -366,46 +383,6 @@ export function registerRoutes(app: Express): Server {
     const deleted = await storage.deleteReminder(parseInt(req.params.id));
     res.json({ success: deleted });
   }));
-
-  const httpServer = createServer(app);
-
-  // WebSocket setup for real-time chat
-  const wss = new WebSocketServer({ server: httpServer, path: '/ws' });
-  const roomClients = new Map<number, Set<WebSocket>>();
-
-  wss.on('connection', (ws, req) => {
-    ws.on('message', (data) => {
-      try {
-        const message = JSON.parse(data.toString());
-        
-        if (message.type === 'join_room') {
-          const roomId = message.roomId;
-          if (!roomClients.has(roomId)) {
-            roomClients.set(roomId, new Set());
-          }
-          roomClients.get(roomId)!.add(ws);
-          
-          ws.on('close', () => {
-            roomClients.get(roomId)?.delete(ws);
-          });
-        }
-      } catch (error) {
-        console.error('WebSocket message error:', error);
-      }
-    });
-  });
-
-  function broadcastToRoom(roomId: number, data: any) {
-    const clients = roomClients.get(roomId);
-    if (clients) {
-      const message = JSON.stringify(data);
-      clients.forEach(client => {
-        if (client.readyState === WebSocket.OPEN) {
-          client.send(message);
-        }
-      });
-    }
-  }
 
   return httpServer;
 }
